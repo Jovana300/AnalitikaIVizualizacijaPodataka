@@ -1,0 +1,305 @@
+---
+title: "domaci2"
+output: html_document
+date: "2026-05-31"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+1. Uvod
+-Odakle potiču podaci i šta predstavljaju?
+Podaci potiču iz pet kliničkih baza koje su objedinjene u jedan dataset dostupan na Kaggle platformi (fedesoriano, 2021). Dataset sadrži 918 opservacija i 12 varijabli — 6 numeričkih i 6 kategorijskih — i predstavlja demografske i kliničke karakteristike pacijenata koji su bili podvrgnuti kardiološkom pregledu u bolnicama u SAD-u, Mađarskoj i Švajcarskoj. Ciljni ishod je binarna dijagnoza srčane bolesti.
+-Tri istraživačka pitanja, jasno formulisana.
+    1. Da li se maksimalni srčani puls (MaxHR) statistički razlikuje između četiri tipa bola u grudima (ChestPainType)?
+    2. Kakva je veza između starosti (Age) i maksimalnog srčanog pulsa (MaxHR) — i razlikuje li se ona između bolesnih i zdravih pacijenata?
+    3. Da li postoji zavisnost između tipa EKG-a u mirovanju (RestingECG) i dijagnoze srčane bolesti (HeartDisease)?
+    
+-Zašto su ta pitanja zanimljiva?
+    1. ASY (asimptomatski) tip bola je najčešći kod teškog oboljenja — da li se to odražava i na kardiovaskularnu sposobnost? 
+    2. Smanjenje MaxHR sa starošću je poznato, ali da li je taj pad strmiji kod srčanih bolesnika?
+    3. EKG je standardni dijagnostički alat — da li su EKG promene zaista statistički signal za srčanu bolest?
+    
+2. Priprema podataka
+```{r}
+library(tidyverse)
+df <- read.csv("heart.csv")
+glimpse(df)
+summary(df)
+```
+```{r}
+colSums(is.na(df))
+df %>%
+  summarise(across(everything(), ~ mean(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "varijabla", values_to = "pct_missing") %>%
+  arrange(desc(pct_missing))
+```
+```{r}
+df %>% count(Cholesterol == 0)
+
+df %>% count(RestingBP == 0)
+
+range(df$Age)
+```
+```{r}
+df_clean <- df %>%
+  filter(Cholesterol > 0) %>%   
+  filter(RestingBP > 0)       
+
+nrow(df_clean)  
+
+df_clean <- df_clean %>%
+  mutate(
+    Sex             = factor(Sex),
+    ChestPainType   = factor(ChestPainType,
+                             levels = c("ATA", "NAP", "ASY", "TA")),
+    RestingECG      = factor(RestingECG,
+                             levels = c("Normal", "ST", "LVH")),
+    ExerciseAngina  = factor(ExerciseAngina),
+    ST_Slope        = factor(ST_Slope,
+                             levels = c("Up", "Flat", "Down")),
+    HeartDisease    = factor(HeartDisease,
+                             levels = c(0, 1),
+                             labels = c("Bez bolesti", "Srčana bolest"))
+  )
+
+glimpse(df_clean)
+
+df_clean <- df_clean %>%
+  mutate(
+    AgeGroup = cut(Age,
+                   breaks = c(0, 45, 55, 65, Inf),
+                   labels = c("< 45", "45–54", "55–64", "65+"),
+                   right  = FALSE)
+  )
+
+df_clean %>% count(AgeGroup)
+
+cat("Broj opservacija nakon čišćenja:", nrow(df_clean), "\n")
+cat("Broj varijabli:", ncol(df_clean), "\n")
+
+summary(df_clean)
+```
+3.Analiza — tri pitanja
+
+```{r}
+
+library(tidyverse)
+library(ggplot2)
+library(rstatix)    
+library(dunn.test)  
+
+# "Da li se maksimalni srčani puls (MaxHR) razlikuje
+#  između četiri tipa bola u grudima (ChestPainType)?"
+
+
+ggplot(df_clean, aes(x = ChestPainType, y = MaxHR, fill = ChestPainType)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 21, outlier.size = 2) +
+  geom_jitter(width = 0.15, alpha = 0.3, size = 1) +
+  scale_fill_manual(values = c(
+    "ATA" = "#3266ad",
+    "NAP" = "#5DCAA5",
+    "ASY" = "#D85A30",
+    "TA"  = "#BA7517"
+  )) +
+  labs(
+    title    = "Pacijenti sa asimptomatskim bolom imaju najniži maksimalni puls",
+    subtitle = "Raspodela MaxHR po tipu bola u grudima (n = 745)",
+    x        = "Tip bola u grudima",
+    y        = "Maksimalni srčani puls (otkucaji/min)",
+    caption  = "ATA = atipični anginalni, NAP = ne-anginalni, ASY = asimptomatski, TA = tipični anginalni"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "none")
+
+df_clean %>%
+  group_by(ChestPainType) %>%
+  summarise(
+    n        = n(),
+    stat_W   = shapiro.test(MaxHR)$statistic,
+    p_value  = shapiro.test(MaxHR)$p.value,
+    normalno = ifelse(shapiro.test(MaxHR)$p.value > 0.05, "DA", "NE")
+  )
+
+ggplot(df_clean, aes(sample = MaxHR)) +
+  stat_qq(alpha = 0.5, color = "#3266ad") +
+  stat_qq_line(color = "#D85A30", linewidth = 0.8) +
+  facet_wrap(~ ChestPainType, ncol = 2) +
+  labs(
+    title    = "QQ plotovi pokazuju približnu normalnost u svim grupama",
+    subtitle = "Teorijski kvantili vs. empirijski kvantili MaxHR",
+    x        = "Teorijski kvantili",
+    y        = "Empirijski kvantili"
+  ) +
+  theme_minimal(base_size = 12)
+
+sw_rezultati <- df_clean %>%
+  group_by(ChestPainType) %>%
+  summarise(p_shapiro = shapiro.test(MaxHR)$p.value)
+
+sve_normalne <- all(sw_rezultati$p_shapiro > 0.05)
+
+if (sve_normalne) {
+  cat("Sve grupe normalno raspoređene → koristimo ANOVA\n\n")
+
+  anova_rezultat <- aov(MaxHR ~ ChestPainType, data = df_clean)
+  summary(anova_rezultat)
+
+  TukeyHSD(anova_rezultat)
+
+} else {
+  cat("Normalnost nije ispunjena → koristimo Kruskal-Wallis\n\n")
+
+  kruskal.test(MaxHR ~ ChestPainType, data = df_clean)
+
+  dunn.test(df_clean$MaxHR,
+            g    = df_clean$ChestPainType,
+            method = "bonferroni")
+}
+
+```
+
+Pacijenti sa asimptomatskim tipom bola u grudima imaju statistički značajno niži maksimalni srčani puls u odnosu na pacijente sa atipičnim i ne-anginalnim bolom, što sugeriše da asimptomatska prezentacija može biti pokazatelj lošije kardiovaskularne funkcije."
+
+```{r}
+# "Kakva je veza između starosti (Age) i maksimalnog
+#  srčanog pulsa (MaxHR), i razlikuje li se ona između
+#  bolesnih i zdravih pacijenata?"
+
+ggplot(df_clean, aes(x = Age, y = MaxHR, color = HeartDisease)) +
+  geom_point(alpha = 0.5, size = 2) +
+  geom_smooth(method = "lm", se = TRUE, linewidth = 1.2) +
+  scale_color_manual(
+    values = c("Bez bolesti" = "#3266ad", "Srčana bolest" = "#D85A30"),
+    name   = "Dijagnoza"
+  ) +
+  labs(
+    title    = "Stariji pacijenti sa srčanom bolešću imaju izrazitije snižen maksimalni puls",
+    subtitle = "Odnos starosti i MaxHR po dijagnozi (n = 745)",
+    x        = "Starost (godine)",
+    y        = "Maksimalni srčani puls (otkucaji/min)"
+  ) +
+  theme_minimal(base_size = 13)
+
+
+shapiro.test(df_clean$Age)
+shapiro.test(df_clean$MaxHR)
+
+df_clean %>%
+  select(Age, MaxHR) %>%
+  pivot_longer(everything(), names_to = "varijabla", values_to = "vrednost") %>%
+  ggplot(aes(x = vrednost, fill = varijabla)) +
+  geom_histogram(bins = 30, alpha = 0.7, color = "white") +
+  facet_wrap(~ varijabla, scales = "free") +
+  scale_fill_manual(values = c("Age" = "#3266ad", "MaxHR" = "#5DCAA5")) +
+  labs(
+    title    = "Raspodele Age i MaxHR — vizuelna provera normalnosti",
+    x        = "Vrednost",
+    y        = "Broj pacijenata"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none")
+
+p_age  <- shapiro.test(df_clean$Age)$p.value
+p_maxhr <- shapiro.test(df_clean$MaxHR)$p.value
+
+if (p_age > 0.05 & p_maxhr > 0.05) {
+  cat(" Obe varijable normalne → Pearson korelacija\n\n")
+  cor.test(df_clean$Age, df_clean$MaxHR, method = "pearson")
+
+} else {
+  cat(" Normalnost nije ispunjena → Spearman korelacija\n\n")
+  cor.test(df_clean$Age, df_clean$MaxHR, method = "spearman")
+}
+
+df_clean %>%
+  group_by(HeartDisease) %>%
+  summarise(
+    r      = cor(Age, MaxHR, method = "spearman"),
+    p_val  = cor.test(Age, MaxHR, method = "spearman")$p.value,
+    n      = n()
+  )
+```
+
+Postoji umerena negativna veza između starosti i maksimalnog srčanog pulsa — stariji pacijenti generalno dostižu niži maksimalni puls, a ta veza je izraženija kod pacijenata sa dijagnostikovanom srčanom bolešću."
+```{r}
+
+library(rcompanion)
+
+# "Da li postoji zavisnost između tipa EKG-a u mirovanju
+#  (RestingECG) i dijagnoze srčane bolesti (HeartDisease)?"
+
+df_clean %>%
+  count(RestingECG, HeartDisease) %>%
+  group_by(RestingECG) %>%
+  mutate(pct = n / sum(n)) %>%
+  ggplot(aes(x = RestingECG, y = pct, fill = HeartDisease)) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = paste0(round(pct * 100), "%")),
+            position = position_stack(vjust = 0.5),
+            size = 4, color = "white", fontface = "bold") +
+  scale_fill_manual(
+    values = c("Bez bolesti" = "#3266ad", "Srčana bolest" = "#D85A30"),
+    name   = "Dijagnoza"
+  ) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title    = "Pacijenti sa ST promenama na EKG-u češće imaju srčanu bolest",
+    subtitle = "Udeo dijagnoza po tipu EKG-a u mirovanju (n = 745)",
+    x        = "Tip EKG-a u mirovanju",
+    y        = "Udeo pacijenata"
+  ) +
+  theme_minimal(base_size = 13)
+
+tabela <- table(df_clean$RestingECG, df_clean$HeartDisease)
+tabela
+
+ocekivane <- chisq.test(tabela)$expected
+ocekivane
+
+cat("Sve očekivane frekvencije >= 5?",
+    all(ocekivane >= 5), "\n")
+
+hisq_rezultat <- chisq.test(tabela)
+hisq_rezultat
+
+cramerV(tabela)
+
+```
+
+Tip EKG-a u mirovanju statistički je značajno povezan sa dijagnozom srčane bolesti — pacijenti sa ST promenama na EKG-u imaju znatno veći udeo dijagnostikovane srčane bolesti u poređenju sa pacijentima sa normalnim nalazom."
+
+
+4. Sinteza
+-Šta tri analize zajedno govore o datasetu?
+Tri analize zajedno crtaju koherentnu kliničku sliku: srčana bolest se ne manifestuje kroz jednu izolovanu varijablu, već kroz skup međusobno usklađenih obrazaca. ANOVA je pokazala da tip bola u grudima utiče na kardiovaskularnu sposobnost merenu kroz maksimalni puls — asimptomatski pacijenti, paradoksalno, imaju najlošije vrednosti, što ukazuje da odsustvo bola ne znači odsustvo bolesti. Korelaciona analiza je potvrdila da starost sistematski erodira maksimalni puls, i da je taj proces intenzivniji kod bolesnih pacijenata. Hi-kvadrat test je pokazao da EKG nalaz nije slučajno raspodeljen u odnosu na dijagnozu — ST promene su statistički značajan signal. Zajedno, ove tri analize govore da srčana bolest u ovom datasetu ima i funkcionalni (niži MaxHR), i demografski (starost), i elektrofiziološki (EKG) otisak.
+-Koja analiza je bila najinformativnija i zašto?
+Korelaciona analiza između starosti i maksimalnog srčanog pulsa bila je najinformativnija, jer je jedina koja otkriva ne samo da razlika postoji, već i u kom smeru i koliko brzo se odvija. Dok ANOVA i hi-kvadrat test potvrđuju da postoje razlike između grupa, korelacija pokazuje kontinuirani biološki proces — kako srce postepeno gubi kapacitet sa godinama, i kako taj gubitak ubrzava kod bolesnih pacijenata. Pored toga, vizualizacija scatter plota sa dve regresione linije (bolesni vs. zdravi) pruža intuitivno razumljiv uvid koji može biti koristan i kliničarima koji nisu statistički stručnjaci.
+-Jedna granica vaše analize — šta niste mogli da odgovorite ovim podacima?
+Najveće ograničenje ove analize je što podaci predstavljaju samo jednu vremensku tačku po pacijentu — nemamo informaciju o tome šta se desilo nakon pregleda, koliko dugo pacijenti žive, ili da li su primili terapiju. Zbog toga ne možemo odgovoriti na klinički najvažnije pitanje: koji od ovih faktora su prediktori budućeg srčanog udara ili smrtnog ishoda? Dataset nam govori ko već ima dijagnozu, ali ne i ko će je dobiti — a upravo bi to bila informacija od najveće medicinske vrednosti.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

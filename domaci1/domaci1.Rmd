@@ -1,0 +1,166 @@
+---
+title: "domaci1"
+output: html_document
+date: "2026-04-21"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(ggplot2)
+library(nycflights13)
+library(dplyr)
+
+head(flights)
+```
+1. Uvod
+
+Istrazivacko pitanje: Da li se prosecno kasnjenje dolazaka razlikuje izmenju razlicitih aviokompanija u 2013. godini?
+
+Ako bi odgovor bio da:
+   Znaci da neke aviokompanije imaju statisticki veca kasnjenja od drugih
+   To moze ukazivati na razlike u organizaciji, efikasnosti ili operativnim uslovima
+   Putnici bi mogli da biraju kompanije sa manjim kasnjenjem
+   
+Ako bi odgovor bio ne:
+  Znaci da su kasnjenja slicna bez obzira na kompaniju 
+  Kasnjenje je verovatno vise posledica spoljasnjih faktora(vreme, aerodrom, saobracaj u vazduhu)
+  Izbor aviokompanija tada nije kljucan faktor za tacnost leta
+  
+
+2. Istrazivanje podataka
+
+```{r}
+summary(flights$arr_delay)
+
+table(flights$carrier)
+
+flights %>%
+  group_by(carrier) %>%
+  summarise(
+    mean_delay = mean(arr_delay, na.rm = TRUE),
+    n = n()
+  ) %>%
+  arrange(mean_delay)
+```
+
+Vidimo da postoji velika razlika u broju letova izmedju aviokompanija, kao i u prosecnim vrednostima kasnjenja.
+Neke kompanije imaju negativan prosek (sto znaci da letovi stizu ranije),dok druge imaju pozitivno kasnjenje.
+
+```{r}
+ggplot(flights, aes(x = carrier, y = arr_delay, color = carrier)) +
+  geom_jitter(alpha = 0.3, width = 0.2) +
+  labs(title = "Kasnjenje po aviokompaniji (svaki let kao tacka)",
+       x = "Aviokompanija",
+       y = "Kasnjenje dolaska (min)") +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+Na ovom grafikonu svaka kompanija je oznacena drugom bojom, i svaka tacka predstavlja jedan let. Dosta kompanija ima najvise tacaka oko nule sto znaci da im letovi uglavnom stizu na vreme. Medjutim najvise se izdvaja kompanija MQ koja, bar sa ovog grafikona, ima najvise kasnjenja.
+
+```{r}
+avg_delay <- flights %>%
+  group_by(carrier) %>%
+  summarise(mean_delay = mean(arr_delay, na.rm = TRUE))
+
+ggplot(avg_delay, aes(x = carrier, y = mean_delay, group = 1)) +
+  geom_point(size = 3, color = "blue") +
+  geom_line(color = "blue") +
+  labs(title = "Prosecno kasnjenje po aviokompaniji",
+       x = "Aviokompanija",
+       y = "Prosecno kasnjenje (min)") +
+  theme_minimal()
+```
+Ovaj grafikon prikazuje prosecno kasnjenje dolazaka za vaku kompaniju. Vidimo da imamo vrednosti i u minusu sto znaci da u nekim kompanijama letovi se zavrse i ranije. Medjutim po ovom grafikonu bi se najvise istakla kompanija F9 po kasnjenju sto na primer nije bio slucaj na prethodnom grafikonu.
+
+
+
+3. Provera pretpostavki
+
+```{r}
+ggplot(flights %>% filter(!is.na(arr_delay)),
+       aes(x = arr_delay, fill = carrier)) +
+  geom_density(alpha = 0.3) +
+  labs(title = "Raspodela kasnjenja po aviokompanijama",
+       x = "Kasnjenje (min)",
+       y = "Gustina") +
+  theme_minimal()
+```
+Vidimo da raspodele kasnjenja nisu simetricne. Vecina distribucija je desno, sto znaci da postoji veliko broj pozitivnih kasnjenja i nekoliko ekstremnih vrednosti. Raspodele se izmedju aviokompanija preklapju ali nisu savrseno iste.
+
+```{r}
+
+ggplot(flights, aes(sample = arr_delay, colour = carrier)) +
+  stat_qq() +
+  stat_qq_line(color = "black", linetype = "dashed") +
+  facet_wrap(~carrier) +
+  labs(title = "QQ plot po aviokompanijama") +
+  theme_minimal()
+```
+
+QQ plot pokazuje koliko podaci prate normalnu raspodelu. U svim aviokompanijama mozemo primetiti da tacke znacajno odstupaju od prave linije, posebno u repovima distribucije. To ukazuje na prisustvo asimetrije i ekstremene vrednosti, pa normalnost nije zadovoljena.
+
+```{r}
+flights %>%
+  filter(!is.na(arr_delay)) %>%
+  group_by(carrier) %>%
+  summarise(
+    n = n(),
+    p_value = if(n >= 3 & n <= 5000) shapiro.test(arr_delay)$p.value else NA
+  )
+```
+
+Shapiro-Wilk test se koristi za proveru normalnosti. Ako je p-value < 0.05, odbacujemo hipotezu o normalnoj distribuciji. 
+
+U ovom slucaju, Vidimo da neke kompanije imanu NA p vrednost to je jer imaju perko 5000 letova a ovaj test ne radi sa skupom vecim od 5000. Medjutim i ove kompanije koje imaju p vrednost ta vrednost je dosta manja od 0.05 sto zanci da se za sve kompanije moze odbaciti pretpostavka da su u normalnoj raspodeli.
+
+Zakljucak: Da li normalnost vazi? 
+Ne! I plotovi i test su pokazali da normalnost ne vazi u ovom primeru.
+Koristicemo Kruskal-Wallis test
+
+
+4. Analiza i glavni grafikon
+
+```{r}
+kruskal.test(arr_delay ~ carrier, data = flights)
+```
+
+Rezultat Kruskal-Wallis testa pokazuje da postoji statisticki znacajna razlika u kasnjenju dolaska izmedju aviokompanija. To znaci da barem jedna aviokompanija ima drugacije tipicno kasnjenje u odnosu na ostale, i da uocene razlike nisu posledica slucajnosti.
+
+```{r}
+ggplot(flights %>% filter(!is.na(arr_delay)),
+       aes(x = reorder(carrier, arr_delay, FUN = median),
+           y = arr_delay,
+           fill = carrier)) +
+  geom_boxplot(alpha = 0.7, outlier.alpha = 0.2) +
+  coord_flip() +
+  labs(
+    title = "Neke aviokompanije dosledno kasne vise od drugih",
+    subtitle = "Raspodela kasnjenja dolaska po aviokompanijama (NYC flights, 2013)",
+    x = "Aviokompanija",
+    y = "Kasnjenje dolaska (minuti)",
+    caption = "Podaci: nycflights13 dataset"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+5. Zakljucak
+
+Paragraf 1: Sta ste nasli?
+
+Rezultati analize pokazuju da postoji statisticki znacajna razlika u kasnjenju dolaska izmedju aviokompanija. Kruskal-Wallis test je potvrdio da razlike u kasnjenjima nisu slucajne, vec da zavise od aviokompanije. Vizualizacije dodatno pokazuju da neke kompanije imaju nize i stabilnije kasnjenje, dok druge cesce kasne i imaju veci raspon vrednosti. To znaci da izbor aviokompanije moze imati uticaj na verovatnocu kasnjenja leta, i da nisu sve kompanije podjednako pouzdane kada je u pitanju tacnost dolaska.
+
+Paragraf 2: Sta ostaje otvoreno?
+
+Iako analiza pokazuje razlike izmedju aviokompanija, ona ne uzima u obzir druge faktore koji mogu uticati na kasnjenje, kao sto su vremenski uslovi, udaljenost leta, zagusenost aerodroma ili doba dana. Takodje, analiza se zasniva na podacima iz jedne godine i jednog geografskog podrucja, sto ogranicava mogucnost generalizacije rezultata. U daljem istrazivanju bilo bi korisno ukljuciti dodatne varijable i koristiti modele koji mogu istovremeno analizirati vise faktora, kako bi se preciznije utvrdilo sta najvise utice na kasnjenje letova.
+
+
+
+
+
+
+
+
